@@ -483,7 +483,7 @@ const API_URL = 'https://script.google.com/macros/s/AKfycbxFWmJSaUHmr_zxxG3BK3yr
 /* ============================================================ */
 
 document.documentElement.lang = 'pt-BR';
-const APP_VER = '15';
+const APP_VER = '16';
 /* ajustes deste aparelho: tema, tamanho do texto, animações */
 let PREFS = (() => { try { return Object.assign({tema:'auto', texto:'normal', anim:'on'}, JSON.parse(localStorage.getItem('rd-prefs') || '{}')); } catch (e) { return {tema:'auto', texto:'normal', anim:'on'}; } })();
 function applyPrefs(){
@@ -694,13 +694,17 @@ async function flushOutbox(){
 }
 let CONFIG = null, TODAY = null, ENTRIES = {}, REQS = [], HAS_GPIN = true, LOADED = new Set(), PINS = null;
 let LOADING = true, LOAD_ERR = null, BUSY = false;
+let SYNCING = false, LOCAL_SAVES = {};
 async function loadData(months){
-  const r = await api('load', {months: months || neededMonths()});
+  const t0 = Date.now(), r = await api('load', {months: months || neededMonths()});
   if (!r.ok) throw new Error(r.error || 'Erro ao carregar');
   TODAY = r.today; CONFIG = r.config; HAS_GPIN = r.hasGerenciaPin !== false; REQS = r.requests || [];
   const ms = (months && months.length) ? months : [mkOf(TODAY), mkOf(addDays(TODAY, -1))];
   Object.keys(ENTRIES).forEach(k => { if (ms.indexOf(k.split('|')[2].slice(0, 7)) >= 0) delete ENTRIES[k]; });
-  (r.entries || []).forEach(e => { ENTRIES[e.store + '|' + e.seller + '|' + e.date] = e; });
+  const fs = allFields();
+  (r.entries || []).forEach(e => { e.v = e.v || {}; fs.forEach(f => { if (e.v[f] == null) e.v[f] = 0; }); ENTRIES[e.store + '|' + e.seller + '|' + e.date] = e; }); // o servidor não manda os zeros
+  // salvamentos feitos enquanto esta leitura estava a caminho continuam valendo
+  Object.keys(LOCAL_SAVES).forEach(k => { const x = LOCAL_SAVES[k]; if (Date.now() - x.at > 120000) delete LOCAL_SAVES[k]; else if (x.at > t0) ENTRIES[k] = x.e; });
   ms.forEach(m => LOADED.add(m));
   LAST_AT = new Date(); applyOutbox(); saveCache();
 }
@@ -864,7 +868,7 @@ function monthNav(){ const cur = mkOf(TODAY); return '<div class="mnav"><button 
 function band(o){
   return '<header class="band"><div class="band-in"><div class="row"><span class="brand"><img class="mark" src="' + MARK + '" alt="Studio do Sono">' + (o.title ? '<h1 class="inline">' + o.title + '</h1>' : '') + '</span>' +
     (SESSION.role ? '<span class="row" style="gap:6px"><button class="linkbtn" data-act="refresh" aria-label="Atualizar dados">' + icon('refresh', 18) + '</button><button class="linkbtn" data-act="settings" aria-label="Menu e ajustes">' + icon('menu', 20) + '</button><button class="linkbtn" data-act="logout">Sair</button></span>' : '') + '</div>' +
-    '<span class="sub">' + [o.eyebrow, o.sub, SESSION.role && LAST_AT && !OFFLINE ? 'atualizado às ' + pad(LAST_AT.getHours()) + ':' + pad(LAST_AT.getMinutes()) : ''].filter(Boolean).join(' · ') + '</span>' + (o.nav ? o.nav : '') + (o.month ? monthNav() : '') + (o.chip ? '<span class="chip">' + o.chip + '</span>' : '') + '</div></header>';
+    '<span class="sub">' + [o.eyebrow, o.sub, SESSION.role && SYNCING ? 'atualizando…' : SESSION.role && LAST_AT && !OFFLINE ? 'atualizado às ' + pad(LAST_AT.getHours()) + ':' + pad(LAST_AT.getMinutes()) : ''].filter(Boolean).join(' · ') + '</span>' + (o.nav ? o.nav : '') + (o.month ? monthNav() : '') + (o.chip ? '<span class="chip">' + o.chip + '</span>' : '') + '</div></header>';
 }
 function topTabs(list){ return '<nav class="toptabs" aria-label="Seções">' + list.map(t => '<button class="tt" data-act="tab" data-tab="' + t[0] + '"' + (ui.tab === t[0] ? ' aria-current="page"' : '') + '>' + icon(t[2], 18) + t[1] + '</button>').join('') + '</nav>'; }
 function tabs(list){ return '<nav class="tabs" aria-label="Seções"><div class="tabs-in">' + list.map(t => '<button class="tab" data-act="tab" data-tab="' + t[0] + '"' + (ui.tab === t[0] ? ' aria-current="page"' : '') + '>' + icon(t[2]) + '<span>' + t[1] + '</span></button>').join('') + '</div></nav>'; }
@@ -1022,7 +1026,10 @@ async function saveDraft(folga){
   const d0 = E.date, k0 = E.key, by = SESSION.role === 'gerencia' ? 'Gerência geral' : SESSION.role === 'gerente' ? 'Gerente · ' + store(E.sid).name : sellerName(E.sid, E.pid);
   const payload = {store:E.sid, seller:E.pid, date:E.date, folga:!!folga, v: folga ? {} : clone(draft), by:by}, okMsg = (folga ? 'Folga registrada · ' : fix ? 'Correção salva · ' : 'Lançamento salvo · ') + dlabel(d0);
   if (BUSY) return; BUSY = true; toast('Salvando…'); let ok = false;
-  try { const r = await api('saveEntry', payload); if (r.ok === false) handleError(r); else { ok = true; try { await refresh(); } catch (e) {} toast(okMsg); } }
+  try { const r = await api('saveEntry', payload); if (r.ok === false) handleError(r); else { ok = true;
+      const k = payload.store + '|' + payload.seller + '|' + payload.date, e = {date:payload.date, store:payload.store, seller:payload.seller, folga:!!payload.folga, v:Object.assign(zeros(), payload.folga ? {} : payload.v)};
+      ENTRIES[k] = e; LOCAL_SAVES[k] = {e:e, at:Date.now()}; saveCache(); toast(okMsg);
+      setTimeout(() => { refresh().then(() => { if (!BUSY && !MODAL) render(); }).catch(() => {}); }, 1500); } }
   catch (e){ if (e.net && E.mode === 'seller'){ enqueue(payload); ok = true; toast('Sem internet agora. O lançamento ficou guardado no aparelho e vai para a planilha sozinho quando a conexão voltar.'); } else toast(e.net ? 'Sem conexão com a planilha. Nada foi salvo: tente de novo.' : e.message); }
   finally { BUSY = false; }
   if (ok){ dropDraft(k0); const wasRetro = E.mode === 'retro'; EDITOR = null; if (ui.editDate){ ui.editDate = null; } if (ui.fix){ ui.fix = null; }
@@ -1645,18 +1652,28 @@ document.addEventListener('input', ev => {
 document.addEventListener('focusin', ev => { const el = ev.target; if (el.dataset && el.dataset.mask && el.dataset.mask !== 'pin'){ setTimeout(() => { try { const L = el.value.length; el.setSelectionRange(L, L); } catch (e) {} }, 0); } });
 window.addEventListener('online', async () => { OFFLINE = false; try { await refresh(); } catch (e) {} await flushOutbox(); render(); });
 window.addEventListener('offline', () => { OFFLINE = true; render(); });
-document.addEventListener('visibilitychange', async () => { if (!document.hidden && SESSION.role && !MODAL && !BUSY){ try { await refresh(); await flushOutbox(); render(); } catch (e) { render(); } } });
+document.addEventListener('visibilitychange', async () => { if (!document.hidden && SESSION.role && !MODAL && !BUSY){ if (LAST_AT && Date.now() - LAST_AT < 60000){ flushOutbox(); return; } try { await refresh(); await flushOutbox(); if (!BUSY && !MODAL) render(); } catch (e) { render(); } } });
 
 /* ---------- início ---------- */
+let BOOTED_SESSION = false;
+function bootSession(){
+  if (BOOTED_SESSION) return; BOOTED_SESSION = true;
+  if (SESSION.role === 'vendedor' && !SESSION.token){ ui = {step:'pin', pickRole:'vendedor', pickStore:SESSION.store}; SESSION = {}; saveSession(); }
+  if (SESSION.role === 'gerencia' && !ui.month) ui.month = mkOf(TODAY || '2026-01-01');
+}
 async function boot(){
-  LOADING = true; LOAD_ERR = null; render();
-  try { await loadData([]); LOADING = false; }
-  catch (e) { LOADING = false; if (loadCache()){ OFFLINE = true; setTimeout(() => toast('Sem conexão: mostrando os últimos dados guardados no aparelho.'), 300); } else LOAD_ERR = e.message || 'Erro desconhecido'; }
+  LOAD_ERR = null;
+  // abre na hora com a última cópia guardada no aparelho; a planilha atualiza por trás
+  const temCopia = !DEMO && loadCache();
+  if (temCopia){ LOADING = false; SYNCING = true; bootSession(); render(); } else { LOADING = true; render(); }
+  try { await loadData([]); OFFLINE = false; }
+  catch (e) { if (temCopia || loadCache()){ OFFLINE = true; setTimeout(() => toast('Sem conexão: mostrando os últimos dados guardados no aparelho.'), 300); } else LOAD_ERR = e.message || 'Erro desconhecido'; }
+  LOADING = false; SYNCING = false;
   if (TODAY){ const lim = addDays(TODAY, -3); let mud = false; Object.keys(DRAFTS).forEach(k => { if (k.split('|')[2] < lim){ delete DRAFTS[k]; mud = true; } }); if (mud) try { localStorage.setItem('rd-rascunhos', JSON.stringify(DRAFTS)); } catch (e) {} }
   if (!OFFLINE && !LOAD_ERR) flushOutbox();
-  if (SESSION.role === 'vendedor' && !SESSION.token){ ui = {step:'pin', pickRole:'vendedor', pickStore:SESSION.store}; SESSION = {}; saveSession(); }
-  if (SESSION.role === 'gerencia') { ui.month = mkOf(TODAY || '2026-01-01'); loadPins().then(render); }
-  render();
+  bootSession();
+  if (SESSION.role === 'gerencia') loadPins().then(render);
+  if (!BUSY && !MODAL) render();
   let seen = null; try { seen = localStorage.getItem('rd-instalar-visto'); } catch (e) {}
   if (!seen && !isStandalone() && !LOAD_ERR) setTimeout(installHelp, 600);
 }
