@@ -489,7 +489,7 @@ const OLD_API_URL = 'https://script.google.com/macros/s/AKfycbxFWmJSaUHmr_zxxG3B
 /* ============================================================ */
 
 document.documentElement.lang = 'pt-BR';
-const APP_VER = '18';
+const APP_VER = '19';
 /* ajustes deste aparelho: tema, tamanho do texto, animações */
 let PREFS = (() => { try { return Object.assign({tema:'auto', texto:'normal', anim:'on'}, JSON.parse(localStorage.getItem('rd-prefs') || '{}')); } catch (e) { return {tema:'auto', texto:'normal', anim:'on'}; } })();
 function applyPrefs(){
@@ -790,23 +790,23 @@ async function oldApiRetry(action, payload, log, what){
   throw new Error('A planilha antiga não respondeu em ' + what + '. Espere 1 minuto e toque em Tentar de novo: o que já foi lido é lido de novo rapidinho.');
 }
 async function migrate(pin, log){
-  log('Conferindo a senha na planilha antiga…');
-  const lg = await oldApi('login', {role:'gerencia', pin:pin});
-  if (!lg.ok) throw new Error(lg.error === 'Senha incorreta.' ? 'Senha incorreta. Use a mesma senha da gerência do app de hoje.' : (lg.error || 'Não deu para entrar na planilha antiga.'));
-  const token = lg.token, today = spToday(), cur = today.slice(0, 7);
-  log('Lendo a configuração e os pedidos…');
-  const first = await oldApiRetry('load', {months:[cur], token:token}, log, 'a configuração'); if (!first.config) throw new Error('A planilha antiga não tem configuração para trazer.');
-  // do mês mais antigo liberado para retroativo (ou janeiro deste ano) até hoje, um mês por vez
-  const cfg = first.config, start = [cfg.retro && cfg.retro.desde, cur.slice(0, 4) + '-01'].filter(Boolean).sort()[0];
-  const months = []; for (let m = start; m <= cur; m = addMonths(m, 1)) months.push(m);
-  let entries = [];
-  for (const m of months){
-    log('Lendo ' + mlabel(m).toLowerCase() + '…');
-    const r = m === cur ? first : await oldApiRetry('load', {months:[m], token:token}, log, mlabel(m).toLowerCase());
-    entries = entries.concat((r.entries || []).filter(e => e.date && e.date.slice(0, 7) === m));
+  log('Pedindo todos os dados para a planilha antiga (pode levar até 2 minutos)…');
+  let ex = null, last = null;
+  for (let i = 1; i <= 2 && !ex; i++){
+    try {
+      const r = await withTimeout(fetch(OLD_API_URL, {method:'POST', body:JSON.stringify({action:'exportAll', pin:String(pin)})}), 330000, 'A planilha antiga demorou demais.');
+      const j = JSON.parse(await r.text());
+      if (j.ok) ex = j;
+      else if (j.error === 'Senha incorreta.') throw Object.assign(new Error('Senha incorreta. Use a mesma senha da gerência do app de hoje.'), {final:true});
+      else if (/desconhecida/i.test(j.error || '')) throw Object.assign(new Error('O Apps Script ainda está com o código antigo. Cole o Codigo.gs novo e faça Implantar › Gerenciar implantações › lápis › Nova versão.'), {final:true});
+      else last = new Error(j.error || 'erro');
+    } catch (e) { if (e.final) throw e; last = e; }
+    if (!ex && i < 2){ log('A planilha não respondeu. Tentando mais uma vez…'); await new Promise(res => setTimeout(res, 5000)); }
   }
-  log(entries.length + ' lançamentos lidos. Lendo as senhas das lojas…');
-  const pins = await oldApiRetry('getPins', {token:token}, log, 'as senhas das lojas');
+  if (!ex) throw new Error('A planilha antiga não respondeu (' + (last && last.message || 'erro') + '). Espere 5 minutos, sem tocar em nada, e tente de novo.');
+  if (!ex.config) throw new Error('A planilha antiga não tem configuração para trazer.');
+  const cfg = ex.config, entries = ex.entries || [], first = {requests:ex.requests || []}, pins = {stores:ex.stores || {}, vend:ex.vend || {}};
+  log(entries.length + ' lançamentos e ' + Object.keys(pins.vend).length + ' senhas de loja lidos.');
   const {F, db, auth} = await withTimeout(fb(), 30000), uid = auth.currentUser.uid;
   log('Criando o acesso da gerência no banco novo…');
   try { await F.setDoc(F.doc(db, 'secrets', 'gerencia'), {pin:String(pin)}); } catch (e) { if (!e || e.code !== 'permission-denied') throw e; }
