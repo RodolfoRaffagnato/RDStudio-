@@ -469,6 +469,10 @@ details.dz .dstat{background:var(--surface)}
 .miglog{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--muted);max-height:180px;overflow:auto}
 .miglog:empty{display:none}
 .miglog div:last-child{color:var(--ink);font-weight:700}
+
+.planb{display:flex;flex-direction:column;gap:6px;padding-top:14px;border-top:1px solid var(--line)}
+.filebtn{display:inline-flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;position:relative}
+.filebtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
 </style>
 </head>
 <body>
@@ -489,7 +493,7 @@ const OLD_API_URL = 'https://script.google.com/macros/s/AKfycbxFWmJSaUHmr_zxxG3B
 /* ============================================================ */
 
 document.documentElement.lang = 'pt-BR';
-const APP_VER = '19';
+const APP_VER = '20';
 /* ajustes deste aparelho: tema, tamanho do texto, animações */
 let PREFS = (() => { try { return Object.assign({tema:'auto', texto:'normal', anim:'on'}, JSON.parse(localStorage.getItem('rd-prefs') || '{}')); } catch (e) { return {tema:'auto', texto:'normal', anim:'on'}; } })();
 function applyPrefs(){
@@ -775,6 +779,18 @@ async function fbApi(action, p){
   return {ok:false, error:'Ação desconhecida'};
 }
 /* ---------- mudança única: trazer tudo da planilha antiga para o Firebase ---------- */
+async function runMigration(arquivo){
+  const pin = ($('#f-pin') || {}).value || ''; if (pin.length < 4){ toast('Digite a senha da gerência (4 a 8 números) antes.'); return; }
+  if (BUSY) return; BUSY = true; const bt = $('[data-act="migrate"]'); if (bt){ bt.disabled = true; bt.textContent = 'Trazendo os dados… não feche o app'; }
+  const box = $('#mig-log'), log = t => { if (box){ box.insertAdjacentHTML('beforeend', '<div>' + esc(t) + '</div>'); box.scrollTop = box.scrollHeight; } };
+  try {
+    const r = await migrate(pin, log, arquivo); log('Pronto! ' + r.stores + ' lojas, ' + r.entries + ' lançamentos e ' + r.requests + ' pedidos trazidos.');
+    SESSION = {role:'gerencia', store:null, token:'fb'}; saveSession(); BUSY = false;
+    await refresh(); loadPins(); go({step:'home', tab:'rede', month:mkOf(TODAY)}); toast('Mudança concluída: ' + r.entries + ' lançamentos trazidos da planilha.');
+  } catch (e) { log('Parou: ' + (e && e.message || e)); toast(e && e.message || 'Não deu certo. Tente de novo.'); if (bt){ bt.disabled = false; bt.textContent = 'Tentar de novo'; } }
+  finally { BUSY = false; }
+}
+async function shaB64(txt){ const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(txt)); let b = ''; new Uint8Array(d).forEach(x => { b += String.fromCharCode(x); }); return btoa(b); }
 async function oldApi(action, payload){
   const r = await withTimeout(fetch(OLD_API_URL, {method:'POST', body:JSON.stringify(Object.assign({action:action}, payload || {}))}), 90000, 'A planilha antiga demorou demais. Tente de novo.');
   return JSON.parse(await r.text());
@@ -789,9 +805,13 @@ async function oldApiRetry(action, payload, log, what){
   }
   throw new Error('A planilha antiga não respondeu em ' + what + '. Espere 1 minuto e toque em Tentar de novo: o que já foi lido é lido de novo rapidinho.');
 }
-async function migrate(pin, log){
-  log('Pedindo todos os dados para a planilha antiga (pode levar até 2 minutos)…');
-  let ex = null, last = null;
+async function migrate(pin, log, arquivo){
+  let ex = arquivo || null, last = null;
+  if (arquivo){
+    log('Conferindo o arquivo e a senha…');
+    if (!arquivo.ok || !arquivo.config) throw new Error('Este arquivo não é o da mudança. Escolha o arquivo rd-mudanca que o Apps Script criou no seu Drive.');
+    if (arquivo.gerHash){ const h = await shaB64('rd-studio|' + String(pin)); if (h !== arquivo.gerHash) throw new Error('Senha incorreta. Use a mesma senha da gerência do app de hoje.'); }
+  } else log('Pedindo todos os dados para a planilha antiga (pode levar até 2 minutos)…');
   for (let i = 1; i <= 2 && !ex; i++){
     try {
       const r = await withTimeout(fetch(OLD_API_URL, {method:'POST', body:JSON.stringify({action:'exportAll', pin:String(pin)})}), 330000, 'A planilha antiga demorou demais.');
@@ -803,7 +823,7 @@ async function migrate(pin, log){
     } catch (e) { if (e.final) throw e; last = e; }
     if (!ex && i < 2){ log('A planilha não respondeu. Tentando mais uma vez…'); await new Promise(res => setTimeout(res, 5000)); }
   }
-  if (!ex) throw new Error('A planilha antiga não respondeu (' + (last && last.message || 'erro') + '). Espere 5 minutos, sem tocar em nada, e tente de novo.');
+  if (!ex) throw new Error('A planilha antiga não respondeu (' + (last && last.message || 'erro') + '). Use o plano B: o arquivo da mudança.');
   if (!ex.config) throw new Error('A planilha antiga não tem configuração para trazer.');
   const cfg = ex.config, entries = ex.entries || [], first = {requests:ex.requests || []}, pins = {stores:ex.stores || {}, vend:ex.vend || {}};
   log(entries.length + ' lançamentos e ' + Object.keys(pins.vend).length + ' senhas de loja lidos.');
@@ -1085,7 +1105,9 @@ function viewStart(){
     if (setup && OLD_API_URL) return page(flowBand('home', 0, 4, 'Mudança para o banco novo', 'Só a gerência, uma única vez'),
       '<section class="card hero pinbox"><span class="lockico">' + icon('refresh', 26) + '</span>' +
       '<span class="small">O app agora usa um banco de dados novo, mais rápido. Digite a <strong>senha da gerência que você já usa</strong>: o app traz da planilha antiga todas as lojas, vendedores, cotas, lançamentos, pedidos e senhas das lojas. A planilha continua guardada como cópia.</span>' +
-      pinField('pin', 'Senha da gerência') + '<button class="btn block primary" data-act="migrate">Trazer os dados e entrar</button><div id="mig-log" class="miglog" role="status" aria-live="polite"></div></section>');
+      pinField('pin', 'Senha da gerência') + '<button class="btn block primary" data-act="migrate">Trazer os dados e entrar</button>' +
+      '<div class="planb"><strong>Plano B: arquivo da mudança</strong><span class="small">Se a planilha não responder: no Apps Script, escolha <strong>gerarArquivoMudanca</strong> e clique em Executar. Baixe do seu Google Drive o arquivo <strong>rd-mudanca…json</strong>, digite a senha acima e escolha o arquivo aqui.</span><label class="btn block filebtn">' + icon('list', 18) + ' Escolher o arquivo da mudança<input type="file" id="mig-file" accept=".json,application/json"></label></div>' +
+      '<div id="mig-log" class="miglog" role="status" aria-live="polite"></div></section>');
     return page(flowBand(g ? 'home' : 'store', vd ? 2 : 0, 4, setup ? 'Crie a senha da gerência' : vd ? 'Senha da loja' : g ? 'Gerência geral' : 'Gerente · ' + esc(st.name), setup ? 'Primeiro acesso' : vd ? 'Loja ' + esc(st.name) : 'Digite a sua senha'),
       '<section class="card hero pinbox"><span class="lockico">' + icon('lock', 26) + '</span>' +
       (setup ? '<span class="small">É o primeiro acesso. Escolha uma senha só de números (4 a 8). Guarde bem: ela protege toda a configuração.</span>' + pinField('pin', 'Nova senha') + pinField('pin2', 'Repita a senha')
@@ -1724,18 +1746,7 @@ document.addEventListener('click', async ev => {
     case 'pick-store': go({step:'pin', pickStore:d.store}); break;
     case 'pick-seller': go({step:'confirm', pickSeller:d.pid}); break;
     case 'confirm-seller': SESSION = {role:'vendedor', store:ui.pickStore, seller:ui.pickSeller, token:ui.storeToken}; saveSession(); EDITOR = null; go({step:'home', tab:'lancar'}); toast('Olá, ' + sellerName(SESSION.store, SESSION.seller) + '!'); break;
-    case 'migrate': {
-      const pin = ($('#f-pin') || {}).value || ''; if (pin.length < 4) return toast('A senha tem de 4 a 8 números.');
-      if (BUSY) return; BUSY = true; const bt = $('[data-act="migrate"]'); if (bt){ bt.disabled = true; bt.textContent = 'Trazendo os dados… não feche o app'; }
-      const box = $('#mig-log'), log = t => { if (box){ box.insertAdjacentHTML('beforeend', '<div>' + esc(t) + '</div>'); box.scrollTop = box.scrollHeight; } };
-      try {
-        const r = await migrate(pin, log); log('Pronto! ' + r.stores + ' lojas, ' + r.entries + ' lançamentos e ' + r.requests + ' pedidos trazidos.');
-        SESSION = {role:'gerencia', store:null, token:'fb'}; saveSession(); BUSY = false;
-        await refresh(); loadPins(); go({step:'home', tab:'rede', month:mkOf(TODAY)}); toast('Mudança concluída: ' + r.entries + ' lançamentos trazidos da planilha.');
-      } catch (e) { log('Parou: ' + (e && e.message || e)); toast(e && e.message || 'Não deu certo. Tente de novo.'); if (bt){ bt.disabled = false; bt.textContent = 'Tentar de novo'; } }
-      finally { BUSY = false; }
-      break;
-    }
+    case 'migrate': runMigration(null); break;
     case 'login': case 'setup-pin': {
       const pin = ($('#f-pin') || {}).value || '', g = ui.pickRole === 'gerencia', vd = ui.pickRole === 'vendedor';
       if (pin.length < 4) return toast('A senha tem de 4 a 8 números.');
@@ -1824,6 +1835,7 @@ document.addEventListener('beforeinput', ev => {
 });
 document.addEventListener('toggle', ev => { const el = ev.target; if (!el || !el.matches || !el.matches('details[data-dz]')) return; const k = el.dataset.dz; if (el.open) DZ_OPEN.add(k); else DZ_OPEN.delete(k); }, true);
 document.addEventListener('change', ev => {
+  if (ev.target.id === 'mig-file'){ const f = ev.target.files && ev.target.files[0]; ev.target.value = ''; if (!f) return; f.text().then(t => { let d; try { d = JSON.parse(t); } catch (e) { toast('Este arquivo não é o da mudança.'); return; } runMigration(d); }); return; }
   if (ev.target.id === 'm-padrao'){ const o = $('#m-own'); if (o) o.classList.toggle('dim', ev.target.checked); return; }
   const rs = ev.target.closest('select[data-change="retro-mk"], select[data-change="retro-pid"]');
   if (rs){ EDITOR = null; ui.retro = Object.assign({}, ui.retro, rs.id === 'retro-mk' ? {mk:rs.value, date:null} : {pid:rs.value, date:null}); render(); return; }
