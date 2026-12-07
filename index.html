@@ -470,6 +470,7 @@ details.dz .dstat{background:var(--surface)}
 .miglog:empty{display:none}
 .miglog div:last-child{color:var(--ink);font-weight:700}
 
+.pcat-row td,.scroll table.t tr.pcat-row td:first-child{background:var(--surface2)}
 .planb{display:flex;flex-direction:column;gap:6px;padding-top:14px;border-top:1px solid var(--line)}
 .filebtn{display:inline-flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;position:relative}
 .filebtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
@@ -493,7 +494,7 @@ const OLD_API_URL = 'https://script.google.com/macros/s/AKfycbxFWmJSaUHmr_zxxG3B
 /* ============================================================ */
 
 document.documentElement.lang = 'pt-BR';
-const APP_VER = '20';
+const APP_VER = '21';
 /* ajustes deste aparelho: tema, tamanho do texto, animações */
 let PREFS = (() => { try { return Object.assign({tema:'auto', texto:'normal', anim:'on'}, JSON.parse(localStorage.getItem('rd-prefs') || '{}')); } catch (e) { return {tema:'auto', texto:'normal', anim:'on'}; } })();
 function applyPrefs(){
@@ -1277,7 +1278,7 @@ function storeDash(sid, mk, who){
   html += '<section class="card flush"><div class="head row"><h2>Vendedores</h2><span class="small">Toque no nome para ver os detalhes</span></div>' + (ranked.length ? ranked.map((r, i) =>
     '<button class="selrow" data-act="seller-detail" data-store="' + sid + '" data-pid="' + r.p.id + '"><div class="row"><span class="row start" style="gap:10px;min-width:0"><span class="chip ok">' + (i + 1) + '</span><strong>' + esc(r.p.name) + '</strong></span><span><strong>' + brl(r.m.venda) + '</strong> <strong class="' + tone(r.pct, pace) + '">' + (r.q ? pct(r.pct) : '') + '</strong></span></div>' +
     (r.q ? bar(r.pct, pace, true) : '') + '<span class="row"><span class="small">' + (r.q ? 'Cota ' + brl(r.q) + ' · ' : '') + 'P.A. ' + (r.m.pa == null ? '–' : dec1(r.m.pa)) + ' · Ticket ' + (r.m.tm == null ? '–' : brl(r.m.tm)) + ' · Conversão ' + pct(r.m.conv) + '</span><span class="seemore">Ver detalhes' + icon('right', 16) + '</span></span></button>').join('') : '<div class="stepline small">Nenhum vendedor ativo.</div>') + '</section>';
-  return html + kpiRow(m, sid) + prodCard(m, sid, null, mk, 'Cotas de produtos da loja') + chart(sid, pids, c);
+  return html + kpiRow(m, sid) + prodSoldCard(m, 'Soma de todos os vendedores da loja no mês até hoje') + prodCard(m, sid, null, mk, 'Cotas de produtos da loja') + chart(sid, pids, c);
 }
 /* ---------- dezenas por vendedor (gerente e gerência) ---------- */
 let DZ_OPEN = new Set();
@@ -1320,6 +1321,28 @@ function dezView(sid, mk){
     (ps.length ? '' : '<div class="info">Nenhum vendedor ativo neste mês.</div>');
 }
 /* ---------- detalhe de um vendedor (gerente e gerência) ---------- */
+/* somatório dos produtos vendidos, por categoria (vendedor ou loja inteira) */
+function prodSoldCard(m, sub){
+  let total = 0;
+  const cats = CONFIG.categories.filter(k => !k.archived).map(k => { const ps = k.products.filter(x => !x.archived); const tot = ps.reduce((a, x) => a + (m[x.id] || 0), 0); total += tot;
+    return '<div class="pcat"><div class="row"><strong>' + esc(k.name) + '</strong><span class="small">' + tot + (tot === 1 ? ' item' : ' itens') + '</span></div>' +
+      ps.map(x => '<div class="prow' + ((m[x.id] || 0) ? '' : ' zero') + '"><span>' + esc(x.name) + '</span><strong>' + (m[x.id] || 0) + '</strong></div>').join('') + '</div>'; }).join('');
+  return '<section class="card"><div class="row" style="align-items:flex-start"><div class="stack"><h2>Produtos vendidos</h2><span class="small">' + sub + '</span></div><div class="stack" style="align-items:flex-end;flex:none"><span class="mid">' + total + '</span><span class="small" style="white-space:nowrap">' + (total === 1 ? 'item' : 'itens') + ' no total</span></div></div><div class="pcats">' + cats + '</div></section>';
+}
+/* gerência: produtos vendidos em cada loja, lado a lado */
+function prodNetCard(rows){
+  const sts = rows.slice().sort((a, b) => a.st.name.localeCompare(b.st.name)), cats = CONFIG.categories.filter(k => !k.archived);
+  if (!sts.length || !cats.length) return '';
+  const tdN = v => '<td class="r' + (v ? '' : ' c-muted') + '">' + v + '</td>';
+  let body = '';
+  cats.forEach(k => { const ps = k.products.filter(x => !x.archived); if (!ps.length) return;
+    const totK = sts.map(r => ps.reduce((a, x) => a + (r.m[x.id] || 0), 0));
+    body += '<tr class="pcat-row"><td><strong>' + esc(k.name) + '</strong></td>' + totK.map(v => '<td class="r"><strong>' + v + '</strong></td>').join('') + '<td class="r"><strong>' + totK.reduce((a, b) => a + b, 0) + '</strong></td></tr>';
+    ps.forEach(x => { const vs = sts.map(r => r.m[x.id] || 0); body += '<tr><td style="padding-left:24px">' + esc(x.name) + '</td>' + vs.map(tdN).join('') + tdN(vs.reduce((a, b) => a + b, 0)) + '</tr>'; });
+  });
+  return '<section class="card flush"><div class="head stack"><h2>Produtos vendidos por loja</h2><span class="small">Quantidade no mês até hoje · em negrito, o total de cada categoria</span></div>' +
+    '<div class="scroll"><table class="t"><thead><tr><th>Produto</th>' + sts.map(r => '<th class="r">' + esc(r.st.name) + '</th>').join('') + '<th class="r">Rede</th></tr></thead><tbody>' + body + '</tbody></table></div><p class="drag-hint">Arraste a tabela para o lado para ver todas as lojas.</p></section>';
+}
 function sellerDetail(sid, pid, mk, who){
   const c = ctx(mk), st = store(sid), p = st.sellers.filter(x => x.id === pid)[0], allp = sellersOf(sid).map(x => x.id);
   const m = metrics(sid, [pid], c), ml = metrics(sid, allp, c), M = metasOf(sid), mc = mcfg(mk, sid), C = mc ? mc.cota || 0 : 0;
@@ -1351,10 +1374,7 @@ function sellerDetail(sid, pid, mk, who){
   html += '<section class="card"><div class="stack"><h2>Indicadores</h2><span class="small">Comparados com a meta e com a média da loja</span></div><div class="dgrid three">' +
     ind('P.A.', m.pa, M.pa, ml.pa, dec1) + ind('Ticket médio', m.tm, M.tm, ml.tm, brl) + ind('Conversão', m.conv, M.conv, ml.conv, v => pct(v)) + '</div></section>';
   // produtos vendidos
-  const cats = CONFIG.categories.filter(k => !k.archived).map(k => { const ps = k.products.filter(x => !x.archived); const tot = ps.reduce((a, x) => a + (m[x.id] || 0), 0);
-    return '<div class="pcat"><div class="row"><strong>' + esc(k.name) + '</strong><span class="small">' + tot + (tot === 1 ? ' item' : ' itens') + '</span></div>' +
-      ps.map(x => '<div class="prow' + ((m[x.id] || 0) ? '' : ' zero') + '"><span>' + esc(x.name) + '</span><strong>' + (m[x.id] || 0) + '</strong></div>').join('') + '</div>'; }).join('');
-  html += '<section class="card"><div class="stack"><h2>Produtos vendidos</h2><span class="small">Quantidade no mês até hoje</span></div><div class="pcats">' + cats + '</div></section>';
+  html += prodSoldCard(m, 'Quantidade no mês até hoje');
   html += prodCard(m, sid, pid, mk, 'Cotas de produtos');
   // dias
   html += '<section class="card"><h2>Dias</h2><div class="dgrid">' + stat('Dias lançados', lanc, '<span class="small">de ' + c.t + ' até hoje</span>') + stat('Folgas', folgas, '') +
@@ -1468,7 +1488,7 @@ function network(mk){
     if (r.C && r.proj < 100 && mk === mkOf(TODAY)) info.push('Precisa de ' + brl(r.need) + ' por dia até o fim do mês.');
     if (!parts.length && !info.length) return '';
     return '<div class="' + (parts.length ? 'alert' : 'info') + '"><strong>' + esc(r.st.name) + '</strong>' + parts.map(x => '<span>' + x + '</span>').join('') + info.map(x => '<span style="color:var(--ink)">' + x + '</span>').join('') + '</div>'; }).join('');
-  return html + (side || '<div class="note">' + icon('check', 18) + '<span>Nada pedindo atenção.</span></div>') + '</div></div>' + indCard(rows);
+  return html + (side || '<div class="note">' + icon('check', 18) + '<span>Nada pedindo atenção.</span></div>') + '</div></div>' + indCard(rows) + prodNetCard(rows);
 }
 /* indicadores de cada loja comparados com a meta da própria loja */
 function indCard(rows){
