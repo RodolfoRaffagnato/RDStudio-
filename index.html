@@ -494,7 +494,7 @@ const OLD_API_URL = 'https://script.google.com/macros/s/AKfycbxFWmJSaUHmr_zxxG3B
 /* ============================================================ */
 
 document.documentElement.lang = 'pt-BR';
-const APP_VER = '21';
+const APP_VER = '22';
 /* ajustes deste aparelho: tema, tamanho do texto, animações */
 let PREFS = (() => { try { return Object.assign({tema:'auto', texto:'normal', anim:'on'}, JSON.parse(localStorage.getItem('rd-prefs') || '{}')); } catch (e) { return {tema:'auto', texto:'normal', anim:'on'}; } })();
 function applyPrefs(){
@@ -904,7 +904,14 @@ async function refresh(){ await loadData(); }
 /* ---------- cálculos (mesma lógica da planilha RD) ---------- */
 function store(id){ return CONFIG.stores.filter(s => s.id === id)[0]; }
 function activeStores(){ return CONFIG.stores.filter(s => !s.archived); }
-function sellersOf(sid){ const s = store(sid); return s ? s.sellers.filter(p => !p.archived) : []; }
+function sellersOf(sid){ const s = store(sid); return s ? s.sellers.filter(p => !p.archived && !p.loja) : []; }
+/* vendedor LOJA: as vendas dele entram só no valor vendido da loja. Não tem cota, não divide a cota, não entra em indicadores, produtos nem ranking */
+function isLojaSeller(sid, pid){ const s = store(sid), p = s && s.sellers.filter(x => x.id === pid)[0]; return !!(p && p.loja); }
+function lojaSeller(sid){ const s = store(sid); return s ? s.sellers.filter(p => p.loja && !p.archived)[0] || null : null; }
+function lojaIds(sid){ const s = store(sid); return s ? s.sellers.filter(p => p.loja).map(p => p.id) : []; }
+function vendaPids(sid, pids){ return pids.concat(lojaIds(sid)); }
+function launchersOf(sid){ const l = lojaSeller(sid); return sellersOf(sid).concat(l ? [l] : []); }
+function addLoja(m, sid, mk, a, b){ const ids = lojaIds(sid); m.vendaLoja = ids.length && b >= a ? sum(sid, ids, 'venda', mk, a, b) : 0; m.venda += m.vendaLoja; return m; }
 function sellerName(sid, pid){ const s = store(sid); const p = s && s.sellers.filter(x => x.id === pid)[0]; return p ? p.name : pid; }
 function mcfg(mk, sid){ return CONFIG.months && CONFIG.months[mk] && CONFIG.months[mk].stores ? CONFIG.months[mk].stores[sid] || null : null; }
 function metasOf(sid){ const st = sid ? store(sid) : null; return Object.assign({}, CONFIG.metas, st && st.metas ? st.metas : {}); }
@@ -1149,7 +1156,7 @@ function zeros(){ const o = {}; allFields().forEach(f => { o[f] = 0; }); return 
 function openDraft(sid, pid, date, mode){ const key = sid + '|' + pid + '|' + date; if (!EDITOR || EDITOR.key !== key){ const e = ENTRIES[key]; draft = zeros(); if (DRAFTS[key]) Object.assign(draft, DRAFTS[key]); else if (e && !e.folga && e.v) Object.keys(e.v).forEach(f => { draft[f] = +e.v[f] || 0; }); EDITOR = {key:key, sid:sid, pid:pid, date:date}; } EDITOR.mode = mode; }
 function editor(sid, pid, date, mode){
   openDraft(sid, pid, date, mode);
-  const mk = mkOf(date), e = ENTRIES[sid + '|' + pid + '|' + date], q = quota(mk, sid, pid), has = hasCota(mk, sid) && daysOf(mk, sid, pid) > 0;
+  const mk = mkOf(date), e = ENTRIES[sid + '|' + pid + '|' + date], q = quota(mk, sid, pid), isL = isLojaSeller(sid, pid), has = !isL && hasCota(mk, sid) && daysOf(mk, sid, pid) > 0;
   let banner = '';
   if (mode === 'seller' && date !== TODAY) banner = '<div class="alert"><strong>Você está corrigindo ontem, ' + dlabel(date) + '.</strong><span>Hoje é o último dia em que você pode mexer neste lançamento. Depois, só a gerência.</span></div>';
   if (mode === 'retro') banner = '<div class="soft"><strong>Lançamento retroativo · ' + esc(sellerName(sid, pid)) + '</strong><span>' + dlong(date) + '. Depois de salvar, o app abre o próximo dia que ainda não foi lançado.</span></div>';
@@ -1160,7 +1167,8 @@ function editor(sid, pid, date, mode){
     const ci = cotaDia(q, sid, [pid], date);
     html += '<section class="card hero feature"><div class="row"><div class="stack"><span class="label">Cota ' + (date === TODAY ? 'de hoje' : 'deste dia') + '</span><span class="big">' + (ci.dia > 0 ? brl(ci.dia) : 'Batida') + '</span></div><div class="stack" style="align-items:flex-end"><span class="label">Lançado</span><span class="mid c-good" id="live-pct"></span></div></div><div id="live-bar"></div>' +
       '<div class="row" style="flex-wrap:wrap"><span class="small">' + ci.z + 'ª dezena · dia ' + (P(date).d - ci.a + 1) + ' de ' + (ci.b - ci.a + 1) + ' · faltavam ' + brl(Math.max(0, ci.falta)) + ' na dezena</span>' + status + '</div></section>';
-  } else html += '<section class="card hero"><div class="row"><h2>' + dlong(date) + '</h2>' + status + '</div><span class="small">' + (mode === 'retro' ? 'Digite os números deste dia como estão na planilha antiga.' : hasCota(mk, sid) ? 'Você está sem dias trabalhados em ' + mlabel(mk).toLowerCase() + ', então não tem cota neste mês. Se for engano, fale com a gerência.' : 'A gerência ainda não definiu a cota de ' + mlabel(mk).toLowerCase() + '.') + (mode === 'retro' ? '' : ' Você pode lançar normalmente.') + '</span></section>';
+  } else if (isL) html += '<section class="card hero"><div class="row"><h2>LOJA · ' + dlong(date) + '</h2>' + status + '</div><span class="small">As vendas lançadas no LOJA entram <strong>só no valor vendido da loja</strong>. O LOJA não tem cota e não muda a cota, os indicadores, os produtos nem o ranking dos vendedores.</span></section>';
+  else html += '<section class="card hero"><div class="row"><h2>' + dlong(date) + '</h2>' + status + '</div><span class="small">' + (mode === 'retro' ? 'Digite os números deste dia como estão na planilha antiga.' : hasCota(mk, sid) ? 'Você está sem dias trabalhados em ' + mlabel(mk).toLowerCase() + ', então não tem cota neste mês. Se for engano, fale com a gerência.' : 'A gerência ainda não definiu a cota de ' + mlabel(mk).toLowerCase() + '.') + (mode === 'retro' ? '' : ' Você pode lançar normalmente.') + '</span></section>';
   html += '<section class="card flush"><div class="head stack" style="gap:10px"><h2>Funil do dia</h2><label class="label" for="f-venda">Valor vendido</label><label class="money" for="f-venda"><span>R$</span><input id="f-venda" ' + NUMKEY + ' data-mask="money" data-f="venda" value="' + fmtMoneyInput(Math.round(draft.venda * 100)) + '"></label><span class="small">Digite só os números: 1 vira 0,01; 12345 vira 123,45.</span></div>' +
     ['atend', 'ret', 'vendas', 'pecas'].map(f => stepLine(f, FUNIL_LBL[f], HINT[f])).join('') + '<div style="height:6px"></div></section><div id="live-kpis"></div><div id="live-check"></div>';
   html += CONFIG.categories.filter(c => !c.archived && c.products.some(p => !p.archived)).map((c, i) => '<details class="grp"' + (i === 0 ? ' open' : '') + '><summary><span class="stack"><strong>' + esc(c.name) + '</strong><span class="small" data-gsum="' + c.id + '"></span></span><span class="chev">' + icon('chev', 20) + '</span></summary>' +
@@ -1175,7 +1183,7 @@ function stepLine(f, label, hint){
 }
 function refreshLive(){
   if (!EDITOR || !draft) return; const {sid, pid, date} = EDITOR, mk = mkOf(date);
-  if (hasCota(mk, sid)){ const ci = cotaDia(quota(mk, sid, pid), sid, [pid], date), pp = ci.dia > 0 ? draft.venda / ci.dia * 100 : 100; const a = $('#live-pct'); if (a){ a.textContent = pct(pp) + ' da cota'; a.className = 'mid ' + tone(pp, 100); } const b = $('#live-bar'); if (b) b.innerHTML = bar(pp, null); }
+  if (hasCota(mk, sid) && !isLojaSeller(sid, pid)){ const ci = cotaDia(quota(mk, sid, pid), sid, [pid], date), pp = ci.dia > 0 ? draft.venda / ci.dia * 100 : 100; const a = $('#live-pct'); if (a){ a.textContent = pct(pp) + ' da cota'; a.className = 'mid ' + tone(pp, 100); } const b = $('#live-bar'); if (b) b.innerHTML = bar(pp, null); }
   const den = draft.atend + draft.ret, tv = totVendas(draft), m = {pa: tv ? draft.pecas / tv : null, tm: tv ? draft.venda / tv : null, conv: den ? tv / den * 100 : null};
   const k = $('#live-kpis'); if (k) k.innerHTML = '<div class="info row" style="flex-direction:row"><span>Total de vendas do dia <span class="small">(vendas + retornos)</span></span><strong style="font-size:18px">' + tv + '</strong></div>' + kpiRow(m, sid);
   const c = check(draft), el = $('#live-check');
@@ -1194,7 +1202,7 @@ function softCheck(v, dia){
   if ((v.pecas || 0) > 200) out.push('Mais de 200 peças num dia. Confira.');
   return out;
 }
-function draftDia(){ if (!EDITOR) return 0; const mk = mkOf(EDITOR.date); return hasCota(mk, EDITOR.sid) ? Math.max(0, cotaDia(quota(mk, EDITOR.sid, EDITOR.pid), EDITOR.sid, [EDITOR.pid], EDITOR.date).dia) : 0; }
+function draftDia(){ if (!EDITOR || isLojaSeller(EDITOR.sid, EDITOR.pid)) return 0; const mk = mkOf(EDITOR.date); return hasCota(mk, EDITOR.sid) ? Math.max(0, cotaDia(quota(mk, EDITOR.sid, EDITOR.pid), EDITOR.sid, [EDITOR.pid], EDITOR.date).dia) : 0; }
 function fmtField(f, v){ return f === 'venda' ? money(v) : String(v || 0); }
 function summaryHtml(v){
   const rows = FUNIL.map(f => '<li>' + FUNIL_LBL[f] + ': <strong>' + fmtField(f, v[f]) + '</strong></li>').join('') + products().filter(p => v[p.id] > 0).map(p => '<li>' + esc(p.name) + ': <strong>' + v[p.id] + '</strong></li>').join('');
@@ -1262,11 +1270,11 @@ async function askFix(sid, pid, date){
 /* ---------- loja (gerente e gerência) ---------- */
 function storeDash(sid, mk, who){
   if (ui.sellerView && ui.sellerView.sid === sid && store(sid).sellers.some(p => p.id === ui.sellerView.pid)) return sellerDetail(sid, ui.sellerView.pid, mk, who);
-  const c = ctx(mk), pids = sellersOf(sid).map(p => p.id), mc = mcfg(mk, sid), m = metrics(sid, pids, c), el = elapsed(sid, pids, c), pace = el / c.D * 100;
+  const c = ctx(mk), pids = sellersOf(sid).map(p => p.id), vp = vendaPids(sid, pids), mc = mcfg(mk, sid), m = addLoja(metrics(sid, pids, c), sid, mk, 1, c.t), el = elapsed(sid, vp, c), pace = el / c.D * 100;
   const C = mc ? mc.cota || 0 : 0, mp = C ? m.venda / C * 100 : 0, proj = el ? m.venda / el * c.D : 0, ano = mc && mc.anoant ? mc.anoant * el / c.D : 0;
-  let html = '<section class="card hero feature"><div class="row"><div class="stack"><span class="label">Vendido em ' + mlabel(mk).toLowerCase() + '</span><span class="big">' + brl(m.venda) + '</span></div>' + (C ? '<span class="mid ' + tone(mp, pace) + '">' + pct(mp) + '</span>' : '') + '</div>';
+  let html = '<section class="card hero feature"><div class="row"><div class="stack"><span class="label">Vendido em ' + mlabel(mk).toLowerCase() + '</span><span class="big">' + brl(m.venda) + '</span>' + (m.vendaLoja ? '<span class="small">inclui ' + brl(m.vendaLoja) + ' lançados no LOJA</span>' : '') + '</div>' + (C ? '<span class="mid ' + tone(mp, pace) + '">' + pct(mp) + '</span>' : '') + '</div>';
   if (C){
-    const ci = c.t && mk === mkOf(TODAY) ? cotaDia(C, sid, pids, TODAY) : null;
+    const ci = c.t && mk === mkOf(TODAY) ? cotaDia(C, sid, vp, TODAY) : null;
     html += bar(mp, pace) + '<span class="small">Cota ' + brl(C) + ' · a linha marca o ritmo esperado (' + pct(pace) + ')</span><div class="tiles">' +
       '<div class="stack"><span class="small">Projeção do mês</span><span class="mid">' + short(proj) + '</span><span class="small ' + tone(proj, C) + '" style="font-weight:700">' + pct(proj / C * 100) + ' da cota</span></div>' +
       '<div class="stack"><span class="small">Cota de hoje</span><span class="mid">' + (ci ? (ci.dia > 0 ? brl(ci.dia) : 'Batida') : '–') + '</span><span class="small">loja inteira</span></div>' +
@@ -1278,7 +1286,7 @@ function storeDash(sid, mk, who){
   html += '<section class="card flush"><div class="head row"><h2>Vendedores</h2><span class="small">Toque no nome para ver os detalhes</span></div>' + (ranked.length ? ranked.map((r, i) =>
     '<button class="selrow" data-act="seller-detail" data-store="' + sid + '" data-pid="' + r.p.id + '"><div class="row"><span class="row start" style="gap:10px;min-width:0"><span class="chip ok">' + (i + 1) + '</span><strong>' + esc(r.p.name) + '</strong></span><span><strong>' + brl(r.m.venda) + '</strong> <strong class="' + tone(r.pct, pace) + '">' + (r.q ? pct(r.pct) : '') + '</strong></span></div>' +
     (r.q ? bar(r.pct, pace, true) : '') + '<span class="row"><span class="small">' + (r.q ? 'Cota ' + brl(r.q) + ' · ' : '') + 'P.A. ' + (r.m.pa == null ? '–' : dec1(r.m.pa)) + ' · Ticket ' + (r.m.tm == null ? '–' : brl(r.m.tm)) + ' · Conversão ' + pct(r.m.conv) + '</span><span class="seemore">Ver detalhes' + icon('right', 16) + '</span></span></button>').join('') : '<div class="stepline small">Nenhum vendedor ativo.</div>') + '</section>';
-  return html + kpiRow(m, sid) + prodSoldCard(m, 'Soma de todos os vendedores da loja no mês até hoje') + prodCard(m, sid, null, mk, 'Cotas de produtos da loja') + chart(sid, pids, c);
+  return html + kpiRow(m, sid) + prodSoldCard(m, 'Soma de todos os vendedores da loja no mês até hoje') + prodCard(m, sid, null, mk, 'Cotas de produtos da loja') + chart(sid, vp, c);
 }
 /* ---------- dezenas por vendedor (gerente e gerência) ---------- */
 let DZ_OPEN = new Set();
@@ -1288,13 +1296,14 @@ function dezView(sid, mk){
   const ps = sellersOf(sid).filter(p => daysOf(mk, sid, p.id) > 0);
   const delta = (v, prev, fmt, unit) => v == null || prev == null ? '' : (() => { const d = v - prev; if (Math.abs(d) < 0.05) return '<span class="dlt">= igual à anterior</span>'; return '<span class="dlt ' + (d > 0 ? 'up' : 'down') + '">' + (d > 0 ? '▲ +' : '▼ ') + fmt(d) + (unit || '') + ' vs anterior</span>'; })();
   const stat = (lbl, v, sub, cls) => '<div class="dstat"><span class="small">' + lbl + '</span><strong class="' + (cls || '') + '">' + v + '</strong>' + (sub || '') + '</div>';
-  const dezBlocks = (key, pids, q) => {
+  const dezBlocks = (key, pids, q, vp) => {
+    vp = vp || pids;
     let prev = null;
     return [1, 2, 3].map(z => {
       const r = dezRange(z, c.D), fim = Math.min(r[1], c.t), state = c.t > r[1] ? 'fechada' : c.t >= r[0] ? 'em andamento' : 'prévia';
-      const cd = q ? dezCota(q, sid, pids, mk, z) : 0;
+      const cd = q ? dezCota(q, sid, vp, mk, z) : 0;
       if (state === 'prévia') return '<div class="dz pre"><span class="row"><strong>' + z + 'ª dezena</strong><span class="small">começa ' + dlabel(dateOf(mk, r[0])) + '</span></span>' + (q ? '<span class="small">Cota prevista hoje: ' + brl(cd) + '</span>' : '') + '</div>';
-      const m = metricsRange(sid, pids, mk, r[0], fim), p = cd > 0 ? m.venda / cd * 100 : null, id = key + '-' + z;
+      const m = metricsRange(sid, pids, mk, r[0], fim); if (vp !== pids) addLoja(m, sid, mk, r[0], fim); const p = cd > 0 ? m.venda / cd * 100 : null, id = key + '-' + z;
       let lanc = 0, tot = 0; pids.forEach(pid => { for (let d = r[0]; d <= fim; d++){ tot++; if (ENTRIES[sid + '|' + pid + '|' + dateOf(mk, d)]) lanc++; } });
       const html = '<details class="dz" data-dz="' + id + '"' + (DZ_OPEN.has(id) ? ' open' : '') + '><summary><span class="stack" style="flex:1;min-width:0;gap:6px"><span class="row"><span class="row start" style="gap:8px"><strong>' + z + 'ª dezena</strong><span class="chip ' + (state === 'fechada' ? 'mute' : 'ok') + '">' + state + '</span></span>' +
           (p != null ? '<strong class="' + tone(p, 100) + '">' + pct(p) + '</strong>' : '') + '</span>' + (p != null ? bar(p, null, true) : '') +
@@ -1312,11 +1321,11 @@ function dezView(sid, mk){
     }).join('');
   };
   const pill = (z, pids, q) => { const r = dezRange(z, c.D); if (c.t < r[0]) return '<span class="dzp off">' + z + 'ª</span>'; const cd = q ? dezCota(q, sid, pids, mk, z) : 0, v = sum(sid, pids, 'venda', mk, r[0], Math.min(r[1], c.t)), p = cd > 0 ? v / cd * 100 : null; return '<span class="dzp ' + (p == null ? '' : tone(p, 100)) + '">' + z + 'ª <b>' + (p == null ? '–' : pct(p)) + '</b></span>'; };
-  const block = (key, name, sub, pids, q, isStore) => '<details class="grp dzsel' + (isStore ? ' store' : '') + '" data-dz="' + key + '"' + (DZ_OPEN.has(key) ? ' open' : '') + '><summary><span class="avatar xs">' + (isStore ? icon('store', 18) : esc(name).slice(0, 1).toUpperCase()) + '</span><span class="stack" style="flex:1;min-width:0;gap:6px"><span class="row"><strong>' + esc(name) + '</strong><span class="small">' + sub + '</span></span><span class="dzps">' + pill(1, pids, q) + pill(2, pids, q) + pill(3, pids, q) + '</span></span><span class="chev">' + icon('chev', 20) + '</span></summary>' +
-    '<div class="inner">' + dezBlocks(key, pids, q) + '</div></details>';
-  const allp = ps.map(p => p.id);
+  const block = (key, name, sub, pids, q, isStore, vp) => '<details class="grp dzsel' + (isStore ? ' store' : '') + '" data-dz="' + key + '"' + (DZ_OPEN.has(key) ? ' open' : '') + '><summary><span class="avatar xs">' + (isStore ? icon('store', 18) : esc(name).slice(0, 1).toUpperCase()) + '</span><span class="stack" style="flex:1;min-width:0;gap:6px"><span class="row"><strong>' + esc(name) + '</strong><span class="small">' + sub + '</span></span><span class="dzps">' + pill(1, vp || pids, q) + pill(2, vp || pids, q) + pill(3, vp || pids, q) + '</span></span><span class="chev">' + icon('chev', 20) + '</span></summary>' +
+    '<div class="inner">' + dezBlocks(key, pids, q, vp) + '</div></details>';
+  const allp = ps.map(p => p.id), vall = vendaPids(sid, allp);
   return '<section class="card"><div class="stack"><h2>Dezenas por vendedor</h2><span class="small">' + mlabel(mk) + (c.t < c.D ? ' · até ' + dlabel(dateOf(mk, c.t)) : '') + '. Toque no vendedor para abrir as dezenas e na dezena para ver os números. O % é sobre a cota de cada dezena.</span></div></section>' +
-    block('loja', 'Loja inteira', brl(sum(sid, allp, 'venda', mk, 1, c.t)), allp, C, true) +
+    block('loja', 'Loja inteira' + (vall.length > allp.length ? ' (com LOJA)' : ''), brl(sum(sid, vall, 'venda', mk, 1, c.t)), allp, C, true, vall) +
     ps.map(p => block(p.id, p.name, brl(sum(sid, [p.id], 'venda', mk, 1, c.t)), [p.id], sp[p.id] ? sp[p.id].v : 0, false)).join('') +
     (ps.length ? '' : '<div class="info">Nenhum vendedor ativo neste mês.</div>');
 }
@@ -1394,10 +1403,10 @@ function sellerDetail(sid, pid, mk, who){
   return html + chart(sid, [pid], c);
 }
 function storeGrid(sid, mk){
-  const c = ctx(mk), ps = sellersOf(sid); let rows = '';
+  const c = ctx(mk), st0 = store(sid), ps = sellersOf(sid).concat(st0.sellers.filter(p => p.loja && (!p.archived || Object.keys(ENTRIES).some(k => k.indexOf(sid + '|' + p.id + '|' + mk) === 0)))); let rows = '';
   for (let d = c.t; d >= 1; d--){ const date = dateOf(mk, d);
     rows += '<tr><td><strong>' + dlabel(date) + '</strong></td>' + ps.map(p => { const e = ENTRIES[sid + '|' + p.id + '|' + date];
-      if (!e) return '<td class="r">' + (daysOf(mk, sid, p.id) ? '<span class="chip ' + (date < TODAY ? 'warn' : 'mute') + '">' + (date < TODAY ? 'Falta' : 'Pendente') + '</span>' : '–') + '</td>';
+      if (!e) return '<td class="r">' + (!p.loja && daysOf(mk, sid, p.id) ? '<span class="chip ' + (date < TODAY ? 'warn' : 'mute') + '">' + (date < TODAY ? 'Falta' : 'Pendente') + '</span>' : '–') + '</td>';
       if (e.folga) return '<td class="r"><span class="chip mute">Folga</span></td>';
       const ch = check(e.v); return '<td class="r ' + (ch.length ? 'c-warn' : '') + '" title="' + esc(ch.join(' ')) + '">' + brl(e.v.venda) + (ch.length ? ' ▲' : '') + '</td>'; }).join('') + '<td class="r"><strong>' + brl(sum(sid, ps.map(p => p.id), 'venda', mk, d, d)) + '</strong></td></tr>'; }
   return '<section class="card flush"><div class="head stack"><h2>Lançamentos por dia</h2><span class="small">▲ = lançamento com números que não batem.</span></div>' + (ps.length > 2 ? '<div class="drag-hint">Arraste a tabela para o lado para ver todos.</div>' : '') + '<div class="scroll"><table class="t"><thead><tr><th>Dia</th>' + ps.map(p => '<th class="r">' + esc(p.name) + '</th>').join('') + '<th class="r">Loja</th></tr></thead><tbody>' + (rows || '<tr><td colspan="9" class="small">Nenhum dia neste mês ainda.</td></tr>') + '</tbody></table></div></section>';
@@ -1420,7 +1429,7 @@ function viewGerente(){
 function retroView(sid){
   const ms = retroMonths();
   if (!ms.length) return '<div class="info"><strong>Lançamento retroativo fechado</strong><span>A gerência geral não liberou meses anteriores para lançar. Se precisar, fale com a gerência.</span></div>';
-  const ps = sellersOf(sid); if (!ps.length) return '<div class="alert">Esta loja ainda não tem vendedores cadastrados.</div>';
+  const ps = launchersOf(sid); if (!ps.length) return '<div class="alert">Esta loja ainda não tem vendedores cadastrados.</div>';
   const R = ui.retro = Object.assign({mk:ms[ms.length - 1], pid:ps[0].id, date:null}, ui.retro || {});
   if (ms.indexOf(R.mk) < 0) R.mk = ms[ms.length - 1]; if (!ps.some(p => p.id === R.pid)) R.pid = ps[0].id; if (R.date && (mkOf(R.date) !== R.mk || !retroOk(R.date))) R.date = null;
   if (!LOADED.has(R.mk)){ loadData([R.mk]).then(render).catch(() => toast('Sem conexão com o banco de dados.')); return '<div class="card"><span class="small">Carregando ' + mlabel(R.mk).toLowerCase() + '…</span></div>'; }
@@ -1452,7 +1461,7 @@ function storePicker(withNew){ if (!ui.store || !store(ui.store)) ui.store = act
     (withNew ? '<button class="btn small" data-act="store-new">+ Nova loja</button>' : '') + '</section>'; }
 function gerStore(sid, mk){
   let fix = '';
-  const c = ctx(mk), ps = sellersOf(sid), open = !!(ui.fix && ui.fix.sid === sid);
+  const c = ctx(mk), ps = launchersOf(sid), open = !!(ui.fix && ui.fix.sid === sid);
   fix = '<details class="grp" id="fix-box"' + (open ? ' open' : '') + '><summary><span class="stack"><strong>' + icon('lock', 16) + ' Correção de lançamentos · uso excepcional</strong><span class="small">Para quando o vendedor não pode mais corrigir. Fica registrado no histórico.</span></span><span class="chev">' + icon('chev', 20) + '</span></summary><div class="inner">';
   if (open) fix += editor(ui.fix.sid, ui.fix.pid, ui.fix.date, 'gerencia');
   else if (!ps.length || !c.t) fix += '<span class="small">Nada para corrigir neste mês.</span>';
@@ -1464,7 +1473,7 @@ function gerStore(sid, mk){
 }
 function network(mk){
   const tot = {v:0, c:0, p:0}; let pace = 0;
-  const rows = activeStores().map(st => { const c = ctx(mk), pids = sellersOf(st.id).map(p => p.id), m = metrics(st.id, pids, c), el = elapsed(st.id, pids, c), mc = mcfg(mk, st.id), C = mc ? mc.cota || 0 : 0, proj = el ? m.venda / el * c.D : 0, ano = mc && mc.anoant ? mc.anoant * el / c.D : 0;
+  const rows = activeStores().map(st => { const c = ctx(mk), pids = sellersOf(st.id).map(p => p.id), m = addLoja(metrics(st.id, pids, c), st.id, mk, 1, c.t), el = elapsed(st.id, vendaPids(st.id, pids), c), mc = mcfg(mk, st.id), C = mc ? mc.cota || 0 : 0, proj = el ? m.venda / el * c.D : 0, ano = mc && mc.anoant ? mc.anoant * el / c.D : 0;
     pace = Math.max(pace, el / c.D * 100); if (C){ tot.v += m.venda; tot.c += C; tot.p += proj; }
     return {st:st, m:m, C:C, pace:el / c.D * 100, pct: C ? m.venda / C * 100 : null, proj: C ? proj / C * 100 : null, yoy: ano ? m.venda / ano * 100 : null, alerts:storeAlerts(st.id, mk), need: C ? Math.max(0, C - m.venda) / Math.max(1, c.D - c.t + (mk === mkOf(TODAY) ? 1 : 0)) : 0}; })
     .sort((a, b) => (b.proj == null ? -1 : b.proj) - (a.proj == null ? -1 : a.proj));
@@ -1531,7 +1540,21 @@ function sellersCard(sid, mk, mc){
         units.map(u => '<td class="r">' + (mc && r.days ? dec1(unitQuota(mk, sid, p.id, u.id)) : '–') + '</td>').join('') + '<td class="r">' + (mc && mc.sellerAno && mc.sellerAno[p.id] ? brl(mc.sellerAno[p.id]) : '–') + '</td><td class="r"><button class="btn small" data-act="seller-edit" data-pid="' + p.id + '">Editar</button></td></tr>'; }).join('')
       : '<tr><td colspan="8" class="small">Nenhum vendedor. Toque em “Adicionar vendedor”.</td></tr>') + '</tbody>' +
     (mc && ss.length ? '<tfoot><tr><td><strong>Soma</strong></td><td></td><td></td><td class="r"><strong>' + brl(total) + '</strong></td>' + units.map(u => '<td></td>').join('') + '<td></td><td></td></tr></tfoot>' : '') + '</table></div>' +
-    '<div style="padding:12px 16px">' + (!mc ? '' : !ss.length ? '<div class="alert"><strong>Loja sem vendedores.</strong><span>Adicione os vendedores para dividir a cota.</span></div>' : ok ? '<div class="note">' + icon('check', 18) + '<span>Soma das cotas = cota da loja (' + brl(mc.cota) + ').</span></div>' : '<div class="alert"><strong>A soma não fecha.</strong><span>Ninguém trabalha o mês inteiro, então sobram ' + brl((mc.cota || 0) - total) + ' sem dono. Ajuste os dias.</span></div>') + '</div></section>';
+    lojaRow(sid) + '<div style="padding:12px 16px">' + (!mc ? '' : !ss.length ? '<div class="alert"><strong>Loja sem vendedores.</strong><span>Adicione os vendedores para dividir a cota.</span></div>' : ok ? '<div class="note">' + icon('check', 18) + '<span>Soma das cotas = cota da loja (' + brl(mc.cota) + ').</span></div>' : '<div class="alert"><strong>A soma não fecha.</strong><span>Ninguém trabalha o mês inteiro, então sobram ' + brl((mc.cota || 0) - total) + ' sem dono. Ajuste os dias.</span></div>') + '</div></section>';
+}
+function lojaRow(sid){
+  const st = store(sid), l = st.sellers.filter(p => p.loja)[0], on = l && !l.archived;
+  return '<div class="lrow" style="cursor:default"><span class="stack"><span class="row start" style="gap:8px"><strong>Vendedor LOJA</strong><span class="chip ' + (on ? 'ok' : 'mute') + '">' + (on ? 'Ativo' : l ? 'Desativado' : 'Não criado') + '</span></span><span class="small">Para vendas da loja que não são de nenhum vendedor. Entram só no valor vendido da loja: sem cota e fora da divisão, dos indicadores e dos produtos. Quem lança é o gerente (aba Retroativo) e a gerência.</span></span>' +
+    '<button class="btn small' + (on ? '' : ' primary') + '" data-act="loja-toggle" data-on="' + (on ? '0' : '1') + '">' + (on ? 'Desativar' : l ? 'Reativar' : 'Criar LOJA') + '</button></div>';
+}
+async function lojaToggle(on){
+  const sid = ui.store, st = store(sid), ex = st.sellers.filter(p => p.loja)[0];
+  const body = on ? '<p>' + (ex ? 'Reativar' : 'Criar') + ' o vendedor <strong>LOJA</strong> em ' + esc(st.name) + '?</p><p class="small">O que for lançado nele entra só no valor vendido da loja. As cotas dos vendedores não mudam.</p>'
+    : '<p>O LOJA de ' + esc(st.name) + ' não poderá mais receber lançamentos.</p><p class="small">As vendas já lançadas nele continuam somando no valor vendido da loja.</p>';
+  if (!(await ask(on ? (ex ? 'Reativar o LOJA?' : 'Criar o LOJA?') : 'Desativar o LOJA?', body, on ? (ex ? 'Sim, reativar' : 'Sim, criar') : 'Sim, desativar', !on))) return;
+  saveCfg(cfg => { const s = cfg.stores.filter(x => x.id === sid)[0], e = s.sellers.filter(p => p.loja)[0];
+    if (e) e.archived = !on; else if (on) s.sellers.push({id: s.sellers.some(p => p.id === 'loja') ? uid('vl') : 'loja', name:'LOJA', loja:true}); },
+    on ? 'LOJA ' + (ex ? 'reativado' : 'criado') + ' em ' + st.name : 'LOJA desativado em ' + st.name);
 }
 function retroCard(){
   const r = retroCfg(), cur = mkOf(TODAY), opts = []; for (let m = (+cur.slice(0, 4) - 1) + '-01'; m <= cur.slice(0, 4) + '-12'; m = addMonths(m, 1)) opts.push(m);
@@ -1818,6 +1841,7 @@ document.addEventListener('click', async ev => {
     case 'month-copy': monthCopy(); break;
     case 'seller-edit': sellerEdit(d.pid); break;
     case 'seller-new': sellerNew(); break;
+    case 'loja-toggle': lojaToggle(d.on === '1'); break;
     case 'store-new': if (!PINS) await loadPins(); storeEditOrNew(null); break;
     case 'store-edit': if (!PINS) await loadPins(); storeEditOrNew(d.store); break;
     case 'store-restore': if (await ask('Reativar loja?', '<p>' + esc(store(d.store).name) + ' volta para os painéis.</p>', 'Sim, reativar')) saveCfg(cfg => cfg.stores.forEach(s => { if (s.id === d.store) s.archived = false; }), 'Loja reativada'); break;
